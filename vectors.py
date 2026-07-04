@@ -1,15 +1,37 @@
-import os
-from pydantic import BaseModel
-from tqdm import tqdm
 import json
-import uuid
+import os
+import shutil
 import time
-from zhipuai import ZhipuAI
-from langchain.embeddings.base import Embeddings
-from langchain_core.documents import Document
-from langchain_milvus import Milvus, BM25BuiltInFunction
+import uuid
 
-client = ZhipuAI(api_key="83525d61e8ce4d828b5787663b55ae02.BIQuSIrjJataH4gn")
+from langchain.embeddings.base import Embeddings
+from langchain_classic.retrievers.parent_document_retriever import ParentDocumentRetriever
+from langchain_classic.storage import LocalFileStore
+from langchain_classic.storage._lc_store import create_kv_docstore
+from langchain_core.documents import Document
+from langchain_milvus import BM25BuiltInFunction, Milvus
+from langchain_text_splitters import CharacterTextSplitter, RecursiveCharacterTextSplitter
+from zhipuai import ZhipuAI
+#from pymilvus import connections, utility
+
+
+ZHIPU_API_KEY = os.getenv(
+    "ZHIPU_API_KEY",
+    "83525d61e8ce4d828b5787663b55ae02.BIQuSIrjJataH4gn",
+)
+MILVUS_URI = "./milvus_agent.db"
+COLLECTION_NAME = "LangChainCollection"
+PARENT_DOCSTORE_PATH = "./data/parent_docstore"
+
+PARENT_CHUNK_SIZE = 800
+PARENT_CHUNK_OVERLAP = 80
+CHILD_CHUNK_SIZE = 160
+CHILD_CHUNK_OVERLAP = 40
+ID_KEY = "parent_id"
+MAX_DOCUMENTS = 2000
+
+client = ZhipuAI(api_key=ZHIPU_API_KEY)
+
 
 class ZhipuAIEmbeddings(Embeddings):
     def __init__(self, client):
@@ -19,99 +41,97 @@ class ZhipuAIEmbeddings(Embeddings):
         embeddings = []
         for text in texts:
             response = self.client.embeddings.create(
-                            model="embedding-3",
-                            input=[text],
-                        )
+                model="embedding-3",
+                input=[text],
+            )
             embeddings.append(response.data[0].embedding)
+            time.sleep(0.5)
         return embeddings
-    
+
     def embed_query(self, text):
         return self.embed_documents([text])[0]
-    
-class Milvus_vector():
-    def __init__(self, client, uri="./milvus_agent.db"):
+
+
+class Milvus_vector:
+    def __init__(self, client, uri=MILVUS_URI, docstore_path=PARENT_DOCSTORE_PATH):
         self.URI = uri
+        self.docstore_path = docstore_path
         self.embeddings = ZhipuAIEmbeddings(client=client)
-        
+
         self.dense_index = {
             "metric_type": "IP",
             "index_type": "IVF_FLAT",
         }
         self.sparse_index = {
             "metric_type": "BM25",
-            "index_type": "SPARSE_INVERTED_INDEX"
+            "index_type": "SPARSE_INVERTED_INDEX",
         }
 
-    def create_vector_store(self, docs):
-        init_docs = docs[:10]
-        self.vectorstore = Milvus.from_documents(
-            documents=init_docs,
-            embedding=self.embeddings,
-            builtin_function=BM25BuiltInFunction(), 
+    def create_vector_store(self, drop_old):
+        self.vectorstore = Milvus(
+            embedding_function=self.embeddings,
+            builtin_function=BM25BuiltInFunction(),
             index_params=[self.dense_index, self.sparse_index],
             vector_field=["dense", "sparse"],
-            connection_args={
-                "uri": self.URI,
-            },
+            collection_name=COLLECTION_NAME,
+            connection_args={"uri": self.URI},
             consistency_level="Bounded",
-            drop_old=False,
+            drop_old=drop_old,
         )
-        count = 10
-        # temp = []
-        # for doc in tqdm(docs[10:]):
-        #     temp.append(doc)
-        #     if len(temp) >= 3:
-        #         self.vectorstore.add_documents(temp)
-        #         count += len(temp)
-        #         temp = []
-        #         print(f"已插入 {count} 条数据......")
-        #         time.sleep(1)
-        temp = []
-        for doc in tqdm(docs[10:]):
-            temp.append(doc)
-            if len(temp) >= 5:
-                try:
-                    self.vectorstore.add_documents(temp)
-                    count += len(temp)
-                    print(f"已插入 {count} 条数据......")
-                    time.sleep(1)
-                except Exception as e:
-                    print(f"批量插入失败，拆分为单条重试：{e}")
-                    # 逐条插入
-                    for single_doc in temp:
-                        try:
-                            self.vectorstore.add_documents([single_doc])
-                            count += 1
-                            time.sleep(1)
-                        except Exception as single_e:
-                            print(f"单条插入失败，跳过：{single_e}")
-                            # 打印文档内容以便排查
-                temp = []
-                time.sleep(1)
-
-
-        print(f"已插入 {count} 条数据......")
-        print("Milvus向量数据库创建完成!")
         return self.vectorstore
-    
-def prepare_document(file_path=['./data/dialog.jsonl']):
+
+    def create_parent_retriever(self, drop_old):
+        vectorstore = self.create_vector_store(drop_old=drop_old)
+        fs = LocalFileStore(self.docstore_path)
+        store = create_kv_docstore(fs)
+
+        parent_splitter = RecursiveCharacterTextSplitter(
+            chunk_size=PARENT_CHUNK_SIZE,
+            chunk_overlap=PARENT_CHUNK_OVERLAP,
+        )
+        child_splitter = CharacterTextSplitter(
+            chunk_size=CHILD_CHUNK_SIZE,
+            chunk_overlap=CHILD_CHUNK_OVERLAP,
+            separator="\n",
+        )
+
+        return ParentDocumentRetriever(
+            vectorstore=vectorstore,
+            docstore=store,
+            child_splitter=child_splitter,
+            parent_splitter=parent_splitter,
+            id_key=ID_KEY,
+        )
+
+    def add_documents(self, docs, drop_old=False):
+        retriever = self.create_parent_retriever(drop_old=drop_old)
+        retriever.add_documents(docs)
+        print(f"已通过 ParentDocumentRetriever 写入原始文档数量: {len(docs)}")
+        print(f"父文档 docstore 路径: {self.docstore_path}")
+        print("Milvus 父文档检索向量库创建完成")
+        return retriever.vectorstore
+
+def prepare_document(file_path=None):
+    file_path = file_path or ["./data/dialog.jsonl"]
     file_path1 = file_path[0]
-    count = 0
     docs = []
-    with open(file_path1, 'r', encoding='utf-8') as f:
-        for line in f:
+    with open(file_path1, "r", encoding="utf-8") as f:
+        for _, line in zip(range(MAX_DOCUMENTS), f):
             content = json.loads(line.strip())
-            prompt = content['query'] + "\n" + content['response']
-            temp_doc = Document(page_content=prompt, metadata={"doc_id": str(uuid.uuid4())})
+            prompt = content["query"] + "\n" + content["response"]
+            temp_doc = Document(
+                page_content=prompt,
+                metadata={"source_doc_id": str(uuid.uuid4())},
+            )
             docs.append(temp_doc)
-            count += 1
 
     return docs
 
+
 if __name__ == "__main__":
     docs = prepare_document()
-    print("预处理文档数据成功......")
+    print("预处理文档数据成功.....")
     milvus_vectorstore = Milvus_vector(client)
-    print("创建Milvus连接成功......")
-    vectorstore = milvus_vectorstore.create_vector_store(docs)
-    print("Milvus向量数据库创建完成......")
+    print("创建 Milvus 连接成功......")
+    vectorstore = milvus_vectorstore.add_documents(docs)
+    print("Milvus 向量数据库创建完成.....")
