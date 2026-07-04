@@ -4,7 +4,7 @@ from openai import OpenAI
 from zhipuai import ZhipuAI
 from langchain.embeddings.base import Embeddings
 
-os.environ['DEEPSEEK_API_KEY'] = 'sk-9f218c6b75cf4616bcb1d8c4f161fe95'
+os.environ['DEEPSEEK_API_KEY'] = 'sk-ae4ce4692b4349f2b78464cbcf7eea05'
 os.environ['DASHSCOPE_API_KEY'] = 'sk-ws-H.RYPRXME.2OVS.MEYCIQC7Yk_EvTs0Y6ubY4K7XCW3WbQ0F658u_K5rDpjvS7jdQIhAOWw1hwVDjh3nIMzPXSufmaMAGcPdN38Ol8JnjAmHPUG'
 
 client = ZhipuAI(api_key="83525d61e8ce4d828b5787663b55ae02.BIQuSIrjJataH4gn")
