@@ -11,14 +11,14 @@ from prompts import create_system_prompt, create_validation_prompt
 from validators import CypherValidator, RuleBasedValidator
 
 load_dotenv()
-deepseek_api_key = os.getenv("DEEPSEEK_API_KEY")
+deepseek_api_key = os.getenv("sk-ae4ce4692b4349f2b78464cbcf7eea05")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # 启动时初始化
-    neo4j_uri = os.getenv("NEO4J_URI")
-    neo4j_user = os.getenv("NEO4J_USER")
-    neo4j_password = os.getenv("NEO4J_PASSWORD")
+    neo4j_uri = "neo4j://localhost:7687"
+    neo4j_user = "neo4j"
+    neo4j_password = "12345678"
 
     if all([neo4j_uri, neo4j_user, neo4j_password]):
         app.state.validator = CypherValidator(neo4j_uri, neo4j_user, neo4j_password)
@@ -33,7 +33,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="NL2Cypher API", lifespan = lifespan)
 client = OpenAI(
-    api_key = deepseek_api_key, # 你的 DeepSeek API 密钥
+    api_key = "sk-ae4ce4692b4349f2b78464cbcf7eea05", # 你的 DeepSeek API 密钥
     base_url = "https://api.deepseek.com/v1", # DeepSeek 的 API 端点
 )
 
@@ -134,4 +134,4 @@ async def get_schema():
     return EXAMPLE_SCHEMA.model_dump()
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=8101)
+    uvicorn.run(app, host="127.0.0.1", port=8101)

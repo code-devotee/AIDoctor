@@ -48,7 +48,7 @@ class CypherValidator:
         for match in rel_matches:
             if match[1] and match[1] not in rel_types:
                 errors.append(f"使⽤了不存在的关系类型: {match[1]}")
-
+        print(errors)
         return len(errors) == 0, errors
     
     def close(self):
